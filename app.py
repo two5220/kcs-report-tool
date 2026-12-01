@@ -1,22 +1,21 @@
 # -*- coding: utf-8 -*-
 """
-프로젝트명: 딸깍 기록지
+프로젝트명: KCS 딸깍 기록지
 제작자: D
 슬로건: 당신의 손목은 소중하니깐..
-버전: v6.5.0 (상단 업체명/참고 성적서번호 양식 대응, 사이트명 변경, M 소수점·T 채널·호퍼 기기번호 수정 및 성능 최적화)
+버전: v6.3.9 (다채널/다단 기기 제조사 및 기기번호 최초 1회만 출력되도록 공란 처리 적용)
 """
 
-from copy import copy
 import io
 import os
 import re
 import openpyxl
-from openpyxl.styles import Alignment, Border, Side
+from openpyxl.styles import Alignment
 import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="딸깍 기록지",
+    page_title="KCS 딸깍 기록지",
     page_icon="⚡",
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -421,7 +420,7 @@ st.markdown(
 )
 
 # ==============================================================================
-# [백엔드 유틸리티, 정규식 사전 컴파일 및 스타일 상수]
+# [백엔드 유틸리티 및 정밀 포맷팅 함수]
 # ==============================================================================
 
 if "uploader_key" not in st.session_state:
@@ -432,60 +431,14 @@ if "sort_enabled" not in st.session_state:
 
 PT_ROW_OFFSETS = [0, 1, 2, 4, 5, 6, 7, 8, 10, 11]
 
-# OpenPyXL 스타일 상수화 (반복 생성 방지)
-ALIGN_LEFT_CENTER = Alignment(horizontal="left", vertical="center")
-ALIGN_LEFT_SHRINK = Alignment(horizontal="left", vertical="center", shrink_to_fit=True)
-ALIGN_RIGHT_SHRINK = Alignment(horizontal="right", vertical="center", shrink_to_fit=True)
-ALIGN_CENTER = Alignment(horizontal="center", vertical="center")
-ALIGN_CENTER_WRAP = Alignment(horizontal="center", vertical="center", wrap_text=True)
-
-THIN_SIDE = Side(style="thin")
-BORDER_CLIENT_LEFT = Border(left=THIN_SIDE, top=THIN_SIDE, bottom=THIN_SIDE)
-BORDER_CLIENT_MID = Border(top=THIN_SIDE, bottom=THIN_SIDE)
-BORDER_CLIENT_RIGHT = Border(right=THIN_SIDE, top=THIN_SIDE, bottom=THIN_SIDE)
-
-# 정규식 사전 컴파일 (대량 파일 처리 최적화)
-RE_INVISIBLE_CHARS = re.compile(r"[\u3164\u200b\u200c\u200d\ufeff\xa0]")
-RE_SET_COUNT = re.compile(r"(\d+)\s*조")
-RE_SET_PARENS = re.compile(r"\(\d+\s*조\)")
-RE_TYPE_SUFFIX = re.compile(r"\s+[tT]ype")
-RE_OPEN_PAREN_SPACE = re.compile(r"\(\s+")
-RE_CLOSE_PAREN_SPACE = re.compile(r"\s+\)")
-RE_DIGIT_SPACE = re.compile(r"(?<=\d)\s+(?=\d)")
-RE_THOUSAND_COMMA = re.compile(r"(\d+),(\d{3})(?!\d)")
-RE_NUMBERS = re.compile(r"([\d\.]+)")
-RE_WEIGHT_UNITS = re.compile(r"(kg|g|mg|t)")
-RE_SORT_KEY = re.compile(r"-(\d{5})-(\d{3})")
-RE_CERT_NO = re.compile(r"([A-Za-z]\d{2}-\d+-\d+)")
-RE_CERT_REF = re.compile(r"[A-Za-z](\d{2}-\d+)")
-RE_SHEET_IDX = re.compile(r"\((\d+)\)")
-RE_UNIT_PARENS = re.compile(r"\(([A-Za-z]+)\)")
-RE_NUMBERED_DOT = re.compile(r"^\d+\.$")
-RE_RESOLUTION = re.compile(r"분해능\s*:\s*([\d\.]+\s*[A-Za-z]*)")
-RE_TEMP_CAL = re.compile(r"온도\s*교정\s*[\(（](.*)")
-RE_CH_LABEL = re.compile(r"[\(（](.*?CH\s*\d+.*?)[\)）]", re.IGNORECASE)
-RE_INDIV_SERIAL = re.compile(r"기기번호\s*:\s*([^|\(,\n]+)")
-RE_UNIT_NOTE = re.compile(r"\(단위.*?\)")
-RE_SAFE_FILENAME = re.compile(r'[\/:*?"<>|() ]')
-
-# XML 파싱용 정규식
-RE_XML_CLIENT = re.compile(r'<ClientInfo Name=[\'"]([^\'"]+)')
-RE_XML_DESC = re.compile(r'<InstrumentInfo[^>]*Description=[\'"]([^\'"]+)')
-RE_XML_MAKER = re.compile(r'<InstrumentInfo[^>]*Maker=[\'"]([^\'"]+)')
-RE_XML_MODEL = re.compile(r'ManufacturerModel=[\'"]([^\'"]+)')
-RE_XML_SERIAL = re.compile(r'SerialNumber=[\'"]([^\'"]+)')
-RE_XML_CAP = re.compile(r'Capacity=[\'"]([^\'"]+)')
-RE_XML_SCALE = re.compile(r'Scale=[\'"]([^\'"]+)')
-
-
 def clean_text(v):
     if v is None:
         return ""
-    s = RE_INVISIBLE_CHARS.sub(" ", str(v)).strip()
+    s = str(v)
+    s = re.sub(r"[\u3164\u200b\u200c\u200d\ufeff\xa0]", " ", s).strip()
     if s.startswith("="):
         return ""
     return s
-
 
 def get_decimal_places(val):
     if val is None or str(val).strip() in ("", "-"):
@@ -504,7 +457,6 @@ def get_decimal_places(val):
         pass
     return 0
 
-
 def format_number(val, decimals):
     if val is None or val == "" or val == "-":
         return "-"
@@ -516,7 +468,6 @@ def format_number(val, decimals):
     except Exception:
         return str(val).replace(",", "").strip()
 
-
 def format_meaningful_decimals(val):
     if val is None or str(val).strip() in ("", "-"):
         return "-"
@@ -524,10 +475,9 @@ def format_meaningful_decimals(val):
         f_val = float(str(val).replace(",", "").strip())
         if f_val.is_integer():
             return str(int(f_val))
-        return f"{f_val:.8f}".rstrip("0").rstrip(".")
+        return f"{f_val:.6f}".rstrip("0").rstrip(".")
     except Exception:
         return clean_text(val)
-
 
 def get_formatted_value(cell):
     if cell is None or cell.value is None or str(cell.value).strip() in ("", "-"):
@@ -546,7 +496,6 @@ def get_formatted_value(cell):
             val_str = format_meaningful_decimals(val)
     return val_str
 
-
 def format_sub_weight(val):
     if val is None or val == "" or val == "-":
         return "-"
@@ -555,13 +504,11 @@ def format_sub_weight(val):
     except Exception:
         return str(val).split(".")[0].replace(",", "").strip()
 
-
 def extract_set_count(text):
     if not text:
         return None
-    m = RE_SET_COUNT.search(str(text))
+    m = re.search(r"(\d+)\s*조", str(text))
     return int(m.group(1)) if m else None
-
 
 def clean_sensor_type(val):
     if not val:
@@ -571,65 +518,62 @@ def clean_sensor_type(val):
     val = val.replace("None", "").strip()
     while val.count(")") > val.count("("):
         val = val.rsplit(")", 1)[0].strip()
-    val = RE_TYPE_SUFFIX.sub("", val).strip()
-    val = RE_OPEN_PAREN_SPACE.sub("(", val)
-    val = RE_CLOSE_PAREN_SPACE.sub(")", val)
+    val = re.sub(r"\s+[tT]ype", "", val).strip()
+    val = re.sub(r"\(\s+", "(", val)
+    val = re.sub(r"\s+\)", ")", val)
     return val
-
 
 def format_capacity_and_resolution_robust(cap_raw, res_raw):
     c_str = clean_text(cap_raw)
     r_str = clean_text(res_raw)
-    # 숫자 사이 공백 제거 (예: '0.000 1 g' -> '0.0001 g', '1 000 kg' -> '1000 kg')
-    c_norm = RE_DIGIT_SPACE.sub("", c_str)
-    r_norm = RE_DIGIT_SPACE.sub("", r_str)
-    c_norm_check = RE_THOUSAND_COMMA.sub(r"\1\2", c_norm)
-
+    c_norm = re.sub(r"(\d+)\s+(\d{3})(?!\d)", r"\1\2", c_str)
+    r_norm = re.sub(r"(\d+)\s+(\d{3})(?!\d)", r"\1\2", r_str)
+    c_norm_check = re.sub(r"(\d+),(\d{3})(?!\d)", r"\1\2", c_norm)
     is_dual = False
-    if ("," in r_norm or "/" in r_norm) and len(RE_NUMBERS.findall(r_norm)) >= 2:
+    if ("," in r_norm or "/" in r_norm) and len(re.findall(r"[\d\.]+", r_norm)) >= 2:
         is_dual = True
-    elif "," in c_norm and len(RE_NUMBERS.findall(c_norm_check)) >= 2:
+    elif "," in c_norm and len(re.findall(r"[\d\.]+", c_norm_check)) >= 2:
         is_dual = True
 
     if is_dual:
-        cap_nums = RE_NUMBERS.findall(c_norm)
-        cap_units = RE_WEIGHT_UNITS.findall(c_norm)
+        cap_nums = re.findall(r"([\d\.]+)", c_norm)
+        cap_units = re.findall(r"(kg|g|mg|t)", c_norm)
         unit_c = cap_units[-1] if cap_units else "g"
         if len(cap_nums) >= 2:
-            c1 = format_meaningful_decimals(cap_nums[0])
-            c2 = format_meaningful_decimals(cap_nums[1])
+            c1 = f"{int(float(cap_nums[0])) if float(cap_nums[0]).is_integer() else cap_nums[0]}"
+            c2 = f"{int(float(cap_nums[1])) if float(cap_nums[1]).is_integer() else cap_nums[1]}"
             max_str = f"{c1} / {c2} {unit_c}"
         else:
             max_str = c_norm
 
-        res_nums = RE_NUMBERS.findall(r_norm)
-        res_units = RE_WEIGHT_UNITS.findall(r_norm)
+        res_nums = re.findall(r"([\d\.]+)", r_norm)
+        res_units = re.findall(r"(kg|g|mg|t)", r_norm)
         unit_r = res_units[-1] if res_units else "mg"
         if len(res_nums) >= 2:
-            r1 = format_meaningful_decimals(res_nums[0])
-            r2 = format_meaningful_decimals(res_nums[1])
+            r1 = f"{int(float(res_nums[0])) if float(res_nums[0]).is_integer() else res_nums[0]}"
+            r2 = f"{int(float(res_nums[1])) if float(res_nums[1]).is_integer() else res_nums[1]}"
             div_str = f"{r1} / {r2} {unit_r}"
         else:
             div_str = r_norm
     else:
-        cap_nums = RE_NUMBERS.findall(c_norm_check)
-        cap_units = RE_WEIGHT_UNITS.findall(c_norm_check)
+        cap_nums = re.findall(r"([\d\.]+)", c_norm_check)
+        cap_units = re.findall(r"(kg|g|mg|t)", c_norm_check)
         unit_c = cap_units[-1] if cap_units else "kg"
         if cap_nums:
-            max_str = f"{format_meaningful_decimals(cap_nums[0])} {unit_c}"
+            f = float(cap_nums[0])
+            max_str = f"{int(f) if f.is_integer() else f} {unit_c}"
         else:
             max_str = c_norm_check
 
-        res_nums = RE_NUMBERS.findall(r_norm)
-        res_units = RE_WEIGHT_UNITS.findall(r_norm)
+        res_nums = re.findall(r"([\d\.]+)", r_norm)
+        res_units = re.findall(r"(kg|g|mg|t)", r_norm)
         unit_r = res_units[-1] if res_units else "kg"
         if res_nums:
-            div_str = f"{format_meaningful_decimals(res_nums[0])} {unit_r}"
+            f = float(res_nums[0])
+            div_str = f"{int(f) if f.is_integer() else f} {unit_r}"
         else:
             div_str = r_norm
-
     return max_str, div_str, is_dual
-
 
 def safe_load_workbook(uploaded_file, data_only=True):
     uploaded_file.seek(0)
@@ -639,17 +583,6 @@ def safe_load_workbook(uploaded_file, data_only=True):
         uploaded_file.seek(0)
         return openpyxl.load_workbook(uploaded_file, data_only=data_only, read_only=True)
 
-
-def _sort_sheet_by_parens_zero(name):
-    m = RE_SHEET_IDX.search(name)
-    return int(m.group(1)) if m else 0
-
-
-def _sort_sheet_by_parens_one(name):
-    m = RE_SHEET_IDX.search(name)
-    return int(m.group(1)) if m else 1
-
-
 # ==============================================================================
 # [상단 히어로 헤더 & 메인 레이아웃]
 # ==============================================================================
@@ -657,7 +590,7 @@ st.markdown(
     """
     <div class="hero-card">
         <div class="hero-title">
-            <span class="hero-title-accent">딸깍 기록지</span>
+            KCS <span class="hero-title-accent">딸깍 기록지</span>
         </div>
         <div class="hero-desc">
             교정 성적서 엑셀 파일을 업로드하면 즉시 자동 변환합니다.<br>
@@ -799,7 +732,7 @@ with col_left:
                 st.session_state["sort_enabled"] = False
                 st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
-
+            
         with c_sort:
             st.markdown('<div class="action-btn-del">', unsafe_allow_html=True)
             if st.button("⬇️ 오름차순 정렬", use_container_width=True, help="성적서 번호 규칙에 따라 오름차순으로 정렬합니다."):
@@ -814,7 +747,7 @@ with col_left:
             else:
                 manual_run = st.button("⚡ 기록지 변환 시작", use_container_width=True, type="primary")
             st.markdown("</div>", unsafe_allow_html=True)
-
+            
         download_placeholder = st.empty()
 
 bottom_result_container = st.container()
@@ -825,11 +758,10 @@ bottom_result_container = st.container()
 
 if uploaded_files and st.session_state.get("sort_enabled", False):
     def sort_key(file_obj):
-        m = RE_SORT_KEY.search(file_obj.name)
+        m = re.search(r"-(\d{5})-(\d{3})", file_obj.name)
         if m:
             return (m.group(1), int(m.group(2)))
         return (file_obj.name, 0)
-
     uploaded_files = sorted(uploaded_files, key=sort_key)
 
 should_run = (auto_mode and uploaded_files) or (not auto_mode and uploaded_files and manual_run)
@@ -841,7 +773,6 @@ elif should_run:
         try:
             all_instruments = []
             global_client_name = ""
-            ref_cert_tags = []
             error_files = []
 
             for file_idx, file in enumerate(uploaded_files, start=1):
@@ -860,42 +791,40 @@ elif should_run:
                     capacity_raw = ""
                     scale_raw = ""
 
-                    # 1. 기본정보 시트 탐색 (단일 순회로 최적화)
+                    # 1. 기본정보 시트 탐색
                     info_sheet_names = [s for s in wb_src.sheetnames if "기본정보" in s and "영문" not in s]
                     if info_sheet_names:
                         ws_info = wb_src[info_sheet_names[0]]
-                        info_rows = list(ws_info.iter_rows(values_only=True))
-
-                        for row in info_rows[:16]:
+                        for r_idx, row in enumerate(ws_info.iter_rows(values_only=True)):
+                            if r_idx > 15:
+                                break
                             for val in row[:6]:
-                                if not val:
-                                    continue
-                                cell_v = str(val)
+                                cell_v = str(val or "")
                                 if "<Calibration_Certificate>" in cell_v:
-                                    m_c = RE_XML_CLIENT.search(cell_v)
+                                    m_c = re.search(r'<ClientInfo Name=[\'"]([^\'"]+)', cell_v)
                                     if m_c:
                                         client_name = clean_text(m_c.group(1))
-                                    m_dev = RE_XML_DESC.search(cell_v)
+                                    m_dev = re.search(r'<InstrumentInfo[^>]*Description=[\'"]([^\'"]+)', cell_v)
                                     if m_dev:
                                         raw_device_name = clean_text(m_dev.group(1))
-                                    m_m = RE_XML_MAKER.search(cell_v)
+                                    m_m = re.search(r'<InstrumentInfo[^>]*Maker=[\'"]([^\'"]+)', cell_v)
                                     if m_m:
                                         maker_name = clean_text(m_m.group(1))
-                                    m_mod = RE_XML_MODEL.search(cell_v)
+                                    m_mod = re.search(r'ManufacturerModel=[\'"]([^\'"]+)', cell_v)
                                     if m_mod and "/" in m_mod.group(1):
                                         model_name = clean_text(m_mod.group(1).split("/")[1])
-                                    m_s = RE_XML_SERIAL.search(cell_v)
+                                    m_s = re.search(r'SerialNumber=[\'"]([^\'"]+)', cell_v)
                                     if m_s:
                                         serial_no = clean_text(m_s.group(1))
-                                    m_cap = RE_XML_CAP.search(cell_v)
+                                    m_cap = re.search(r'Capacity=[\'"]([^\'"]+)', cell_v)
                                     if m_cap:
                                         capacity_raw = clean_text(m_cap.group(1))
                                         total_sets = extract_set_count(capacity_raw)
-                                    m_scale = RE_XML_SCALE.search(cell_v)
+                                    m_scale = re.search(r'Scale=[\'"]([^\'"]+)', cell_v)
                                     if m_scale:
                                         scale_raw = clean_text(m_scale.group(1))
 
-                        for row in info_rows:
+                        for row in ws_info.iter_rows(values_only=True):
                             row_str = " ".join([str(c or "") for c in row[:35]])
                             if not client_name and "기 관 명" in row_str:
                                 client_name = clean_text(row[6] if len(row) > 6 else "")
@@ -919,13 +848,13 @@ elif should_run:
                     if not cert_no:
                         for sname in wb_src.sheetnames:
                             ws_temp = wb_src[sname]
-                            for row in ws_temp.iter_rows(min_row=1, max_row=14, max_col=25, values_only=True):
-                                for v_c in row:
-                                    if v_c:
-                                        m_cert = RE_CERT_NO.search(str(v_c))
-                                        if m_cert:
-                                            cert_no = m_cert.group(1)
-                                            break
+                            for r in range(1, 15):
+                                for c in range(1, min(25, ws_temp.max_column + 1)):
+                                    v_c = str(ws_temp.cell(r, c).value or "")
+                                    m_cert = re.search(r"([A-Za-z]\d{2}-\d+-\d+)", v_c)
+                                    if m_cert:
+                                        cert_no = m_cert.group(1)
+                                        break
                                 if cert_no:
                                     break
                             if cert_no:
@@ -933,13 +862,6 @@ elif should_run:
 
                     if client_name and not global_client_name:
                         global_client_name = client_name
-
-                    # 참고된 성적서 번호 추출 (예: M25-12655-002 -> [*25-12655])
-                    m_ref = RE_CERT_REF.search(cert_no) if cert_no else RE_CERT_REF.search(fname)
-                    if m_ref:
-                        ref_tag = f"[*{m_ref.group(1)}]"
-                        if ref_tag not in ref_cert_tags:
-                            ref_cert_tags.append(ref_tag)
 
                     file_instruments = []
 
@@ -964,7 +886,7 @@ elif should_run:
                             total_sets = max_num if max_num > 0 else 3
 
                         clean_dev = raw_device_name.replace("자동호퍼저울", "자동 호퍼 저울").strip()
-                        clean_dev = RE_SET_PARENS.sub("", clean_dev).strip()
+                        clean_dev = re.sub(r"\(\d+\s*조\)", "", clean_dev).strip()
                         dev_disp = f"{clean_dev}\n<{total_sets}조>"
 
                         for r_idx, r_vals in enumerate(all_rec_rows):
@@ -1043,7 +965,7 @@ elif should_run:
                                 )
 
                     # ========================================================
-                    # [기기 판별 B] 힘 시험기
+                    # [기기 판별 B] 힘 시험기 
                     # ========================================================
                     elif fname.startswith("F") or any(
                         k in raw_device_name for k in ["시험기", "인장", "압축", "만능"]
@@ -1059,7 +981,7 @@ elif should_run:
                                     break
                                 row_str = " ".join([str(c or "") for c in row if c is not None])
                                 for c in row:
-                                    if c and RE_CERT_NO.search(str(c)):
+                                    if c and re.search(r"[A-Za-z]\d{2}-\d+-\d+", str(c)):
                                         cert_no = clean_text(c)
                                 if ("기기명" in row_str or "기      기" in row_str) and not raw_device_name:
                                     for c in row:
@@ -1085,7 +1007,12 @@ elif should_run:
                             raw_device_name = "인장 및 압축 시험기"
 
                         rec_sheet_names = [s for s in wb_src.sheetnames if "기록지" in s and "영문" not in s]
-                        rec_sheet_names.sort(key=_sort_sheet_by_parens_zero)
+
+                        def _sort_rec_key(name):
+                            m = re.search(r"\((\d+)\)", name)
+                            return int(m.group(1)) if m else 0
+
+                        rec_sheet_names.sort(key=_sort_rec_key)
 
                         rec_stage_params = []
                         for rs_name in rec_sheet_names:
@@ -1148,7 +1075,7 @@ elif should_run:
                                     method = "인장" if ("인장" in row_str or "인 장" in row_str) else "압축"
                                     start_data_r = -1
                                     unit_str = "kN"
-
+                                    
                                     nom_col = 3
                                     ind_col = 28
                                     is_dial_type = False
@@ -1157,7 +1084,7 @@ elif should_run:
                                         dr_str = " ".join([str(c or "") for c in rows[dr]])
                                         if "지시하중" in dr_str or "기준하중" in dr_str or "다이얼" in dr_str:
                                             is_dial_type = "다이얼" in dr_str
-
+                                            
                                             temp_nom = None
                                             temp_ind = None
 
@@ -1166,13 +1093,13 @@ elif should_run:
                                                     if c_val is None:
                                                         continue
                                                     c_str = str(c_val).replace(" ", "").replace("\n", "")
-
+                                                    
                                                     if temp_nom is None:
                                                         if is_dial_type and "기준하중" in c_str:
                                                             temp_nom = c_idx
                                                         elif not is_dial_type and "지시하중" in c_str:
                                                             temp_nom = c_idx
-
+                                                            
                                                     if temp_ind is None:
                                                         if is_dial_type:
                                                             if "다이얼평균" in c_str:
@@ -1193,18 +1120,16 @@ elif should_run:
                                                             break
                                                     if temp_nom is not None:
                                                         break
-
-                                            if temp_nom is not None:
-                                                nom_col = temp_nom
-                                            if temp_ind is not None:
-                                                ind_col = temp_ind
-
+                                            
+                                            if temp_nom is not None: nom_col = temp_nom
+                                            if temp_ind is not None: ind_col = temp_ind
+                                                
                                             if dr + 1 < len(rows):
                                                 u_str = " ".join([str(c or "") for c in rows[dr + 1]])
-                                                m_u = RE_UNIT_PARENS.search(u_str)
+                                                m_u = re.search(r"\(([A-Za-z]+)\)", u_str)
                                                 if m_u:
                                                     unit_str = m_u.group(1)
-
+                                                    
                                             start_data_r = dr + 2
                                             break
 
@@ -1215,59 +1140,45 @@ elif should_run:
                                         while curr_r < len(rows):
                                             crow = rows[curr_r]
                                             crow_str = " ".join([str(c or "") for c in crow])
-
+                                            
                                             if any(
                                                 k in crow_str
                                                 for k in [
-                                                    "상대영점",
-                                                    "분해능",
-                                                    "상대측정불확도",
-                                                    "압 축 교 정",
-                                                    "인 장 교 정",
-                                                    "KCS-QP",
-                                                    "신뢰수준",
-                                                    "눈금수",
-                                                    "다이얼 게이지",
-                                                    "추정하였음",
-                                                    "끝.",
+                                                    "상대영점", "분해능", "상대측정불확도", "압 축 교 정",
+                                                    "인 장 교 정", "KCS-QP", "신뢰수준", "눈금수",
+                                                    "다이얼 게이지", "추정하였음", "끝."
                                                 ]
                                             ):
                                                 break
-
+                                                
                                             nom = crow[nom_col] if len(crow) > nom_col else None
                                             err = crow[ind_col] if len(crow) > ind_col else None
-
-                                            if isinstance(nom, str) and RE_NUMBERED_DOT.match(str(nom).strip()):
+                                            
+                                            if isinstance(nom, str) and re.match(r"^\d+\.$", str(nom).strip()):
                                                 break
-
+                                            
                                             if nom is not None and str(nom).strip() != "":
                                                 try:
                                                     f_nom = float(str(nom).replace(",", "").strip())
                                                     if f_nom > 0:
                                                         err_str = "-"
-
+                                                        
                                                         nom_cell = ws.cell(row=curr_r + 1, column=nom_col + 1)
                                                         nom_str_formatted = get_formatted_value(nom_cell)
                                                         if nom_str_formatted is None:
                                                             nom_str_formatted = str(f_nom)
-
+                                                            
                                                         if err is not None and str(err).strip() != "-":
                                                             if is_dial_type:
-                                                                ind_cell = ws.cell(
-                                                                    row=curr_r + 1, column=ind_col + 1
-                                                                )
+                                                                ind_cell = ws.cell(row=curr_r + 1, column=ind_col + 1)
                                                                 err_str = get_formatted_value(ind_cell)
                                                                 if err_str is None:
-                                                                    f_err = float(
-                                                                        str(err).replace(",", "").strip()
-                                                                    )
+                                                                    f_err = float(str(err).replace(",", "").strip())
                                                                     err_str = format_meaningful_decimals(f_err)
                                                             else:
-                                                                f_err = float(
-                                                                    str(err).replace(",", "").strip()
-                                                                )
+                                                                f_err = float(str(err).replace(",", "").strip())
                                                                 err_str = f"{f_err:+.2f} %"
-
+                                                                
                                                         pts.append(
                                                             {"nom": nom_str_formatted, "ind": err_str, "sub": "-"}
                                                         )
@@ -1277,7 +1188,9 @@ elif should_run:
 
                                         for sr in range(curr_r, min(curr_r + 6, len(rows))):
                                             sr_str = " ".join([str(c or "") for c in rows[sr]])
-                                            m_res = RE_RESOLUTION.search(sr_str)
+                                            m_res = re.search(
+                                                r"분해능\s*:\s*([\d\.]+\s*[A-Za-z]*)" , sr_str
+                                            )
                                             if m_res:
                                                 res_val_str = m_res.group(1).strip()
                                                 if not any(ch.isalpha() for ch in res_val_str):
@@ -1294,7 +1207,7 @@ elif should_run:
                                                     pass
                                             if valid_noms:
                                                 max_nom = max(valid_noms)
-
+                                                
                                         stages.append(
                                             {
                                                 "method": method,
@@ -1358,7 +1271,12 @@ elif should_run:
                         res_sheets = [
                             s for s in wb_src.sheetnames if s.startswith("교정결과") and "영문" not in s
                         ]
-                        res_sheets.sort(key=_sort_sheet_by_parens_one)
+
+                        def _sort_sheet_key(s):
+                            m = re.search(r"\((\d+)\)", s)
+                            return int(m.group(1)) if m else 1
+
+                        res_sheets.sort(key=_sort_sheet_key)
 
                         if res_sheets:
                             ws_r0 = wb_src[res_sheets[0]]
@@ -1390,7 +1308,7 @@ elif should_run:
                             for r_idx in range(min(22, len(rows_temp))):
                                 r_str = " ".join([str(v or "") for v in rows_temp[r_idx]])
                                 if "온도교정" in r_str or "온도 교정" in r_str:
-                                    m_t = RE_TEMP_CAL.search(r_str)
+                                    m_t = re.search(r"온도\s*교정\s*[\(（](.*)", r_str)
                                     if m_t:
                                         sheet_sensor_type = clean_sensor_type(m_t.group(1))
                                         break
@@ -1400,18 +1318,20 @@ elif should_run:
                                 r_vals = rows_temp[r_i]
                                 r_str = " ".join([str(v or "") for v in r_vals if v is not None])
 
-                                m_ch = RE_CH_LABEL.search(r_str)
+                                m_ch = re.search(r"[\(（](.*?CH\s*\d+.*?)[\)）]", r_str, re.IGNORECASE)
                                 if m_ch:
                                     ch_label = m_ch.group(1).strip()
 
                                     indiv_serial = ""
-                                    m_sn = RE_INDIV_SERIAL.search(r_str)
+                                    m_sn = re.search(r"기기번호\s*:\s*([^|\(,\n]+)", r_str)
                                     if m_sn:
                                         indiv_serial = m_sn.group(1).strip()
-                                        indiv_serial = clean_text(RE_UNIT_NOTE.sub("", indiv_serial))
+                                        indiv_serial = clean_text(
+                                            re.sub(r"\(단위.*?\)", "", indiv_serial)
+                                        )
 
                                     ch_type = sheet_sensor_type
-                                    m_local_t = RE_TEMP_CAL.search(r_str)
+                                    m_local_t = re.search(r"온도\s*교정\s*[\(（](.*)", r_str)
                                     if m_local_t:
                                         ch_type = clean_sensor_type(m_local_t.group(1))
 
@@ -1458,7 +1378,9 @@ elif should_run:
                                                 for k in ["끝.", "※", "권장차기교정일", "KCS-QP"]
                                             ):
                                                 break
-                                            if RE_CH_LABEL.search(c_str):
+                                            if re.search(
+                                                r"[\(（](.*?CH\s*\d+.*?)[\)）]", c_str, re.IGNORECASE
+                                            ):
                                                 break
                                             if "온도교정" in c_str or "기기명" in c_str:
                                                 break
@@ -1515,7 +1437,7 @@ elif should_run:
                                     + str(res_rows[r][2] if len(res_rows[r]) > 2 else "")
                                 )
                                 if "온도교정" in val_t or "온도 교정" in val_t:
-                                    m_s = RE_TEMP_CAL.search(val_t)
+                                    m_s = re.search(r"온도\s*교정\s*[\(（](.*)", val_t)
                                     if m_s:
                                         fallback_type = clean_sensor_type(m_s.group(1))
                                     break
@@ -1540,7 +1462,7 @@ elif should_run:
 
                             temp_channels.append(
                                 {
-                                    "ch_label": "",
+                                    "ch_label": "CH1",
                                     "indiv_serial": "",
                                     "sensor_type": fallback_type,
                                     "pts": pts,
@@ -1548,18 +1470,6 @@ elif should_run:
                             )
 
                         total_ch = len(temp_channels)
-                        clean_base_dev = (
-                            raw_device_name.replace("온도기록계", "온도 기록계")
-                            .replace("온도지시계", "온도 지시계")
-                            .replace("온도지시조절계", "온도 지시 조절계")
-                        )
-
-                        # 다중 채널(2채널 이상)일 경우 기기명 끝에 [ch채널수] 표시, 단일 채널(1CH)은 미표시
-                        if total_ch >= 2:
-                            dev_disp = f"{clean_base_dev}\n[ch{total_ch}]"
-                        else:
-                            dev_disp = clean_base_dev
-
                         for ch_idx, ch in enumerate(temp_channels):
                             res_dec = 0
                             for p in ch["pts"]:
@@ -1570,11 +1480,10 @@ elif should_run:
                                         res_dec = d
                             div_str = f"0.{'0' * (res_dec - 1)}1 ℃" if res_dec > 0 else "1 ℃"
 
-                            # 단일 채널(1CH)은 CH 표시하지 않음
-                            if total_ch >= 2 and ch["ch_label"]:
-                                max_channel_str = f"({ch['ch_label']})"
-                            else:
-                                max_channel_str = ""
+                            clean_base_dev = raw_device_name.replace(
+                                "온도기록계", "온도 기록계"
+                            ).replace("온도지시계", "온도 지시계")
+                            max_channel_str = f"({ch['ch_label']})" if ch['ch_label'] else ""
 
                             final_serial = ch["indiv_serial"] if ch["indiv_serial"] else serial_no
                             if not final_serial or final_serial == "교정결과 참조":
@@ -1584,7 +1493,7 @@ elif should_run:
                                 {
                                     "type_kind": "온도기록계",
                                     "cert_no": cert_no,
-                                    "device_name": dev_disp if ch_idx == 0 else "",
+                                    "device_name": clean_base_dev,
                                     "maker": maker_name,
                                     "model": model_name,
                                     "serial": final_serial,
@@ -1797,4 +1706,541 @@ elif should_run:
                                         pass
 
                                 raw_points = []
-                                if start_
+                                if start_data_r != -1:
+                                    for r_data in range(start_data_r, len(rows_rec_all)):
+                                        if ws_rec_diff.row_dimensions[r_data + 1].hidden:
+                                            continue
+
+                                        v_nom_cell = ws_rec_diff.cell(row=r_data + 1, column=col_nom + 1)
+                                        v_ind_cell = ws_rec_diff.cell(row=r_data + 1, column=col_1st + 1)
+
+                                        raw_nom = format_meaningful_decimals(v_nom_cell.value)
+                                        raw_ind = get_formatted_value(v_ind_cell)
+
+                                        v_pt = (
+                                            rows_rec_all[r_data][col_pt]
+                                            if len(rows_rec_all[r_data]) > col_pt
+                                            else None
+                                        )
+
+                                        if raw_nom == "-" and raw_ind is None:
+                                            break
+
+                                        try:
+                                            f_nom = float(
+                                                str(v_nom_cell.value).replace(" ", "").replace(",", "")
+                                            )
+                                            f_ind = (
+                                                float(
+                                                    str(v_ind_cell.value).replace(" ", "").replace(",", "")
+                                                )
+                                                if raw_ind is not None
+                                                else None
+                                            )
+
+                                            try:
+                                                pt_num = (
+                                                    int(float(str(v_pt).strip()))
+                                                    if v_pt is not None
+                                                    else len(raw_points) + 1
+                                                )
+                                            except Exception:
+                                                pt_num = len(raw_points) + 1
+
+                                            raw_points.append(
+                                                {
+                                                    "pt": pt_num,
+                                                    "nom_f": f_nom,
+                                                    "ind_f": f_ind,
+                                                    "raw_nom": raw_nom,
+                                                    "raw_ind": raw_ind if raw_ind is not None else "-",
+                                                }
+                                            )
+                                        except Exception:
+                                            break
+
+                                if raw_points:
+                                    peak_idx = 0
+                                    max_val = -float("inf")
+                                    for idx, item in enumerate(raw_points):
+                                        val = item["nom_f"]
+                                        if val >= max_val:
+                                            max_val = val
+                                            peak_idx = idx
+                                        else:
+                                            break
+                                    sliced_points = raw_points[: peak_idx + 1]
+
+                                    first_pt = sliced_points[0]
+                                    if first_pt["pt"] == 1 and abs(first_pt["nom_f"]) < 1e-7:
+                                        sliced_points = sliced_points[1:]
+
+                                    for p_i, item in enumerate(sliced_points[:10]):
+                                        nom_final = (
+                                            f"{item['raw_nom']} {press_unit}"
+                                            if p_i == 0 and press_unit
+                                            else item["raw_nom"]
+                                        )
+                                        ind_final = (
+                                            f"{item['raw_ind']} {press_unit}"
+                                            if p_i == 0 and press_unit and item["raw_ind"] != "-"
+                                            else item["raw_ind"]
+                                        )
+
+                                        pts.append({"nom": nom_final, "ind": ind_final, "sub": "-"})
+
+                        else:
+                            rows_res_p = list(ws_res.iter_rows(values_only=True))
+                            data_start_r = -1
+                            press_unit = "MPa"
+                            std_col = 15
+                            ind_col = 35
+
+                            for r_i, r_vals in enumerate(rows_res_p):
+                                row_str = " ".join([str(v or "") for v in r_vals])
+                                if ("표준" in row_str and "압력" in row_str and "지시" in row_str) or (
+                                    "표준기" in row_str and "지시" in row_str
+                                ):
+                                    for c_i, v in enumerate(r_vals):
+                                        if v and "표준" in str(v) and "압력" in str(v):
+                                            std_col = c_i
+                                        elif v and "지시" in str(v):
+                                            ind_col = c_i
+
+                                    for offset in [1, 2, 3]:
+                                        if r_i + offset < len(rows_res_p):
+                                            unit_row_str = " ".join(
+                                                [str(v or "") for v in rows_res_p[r_i + offset]]
+                                            )
+                                            for u in [
+                                                "MPa",
+                                                "kPa",
+                                                "bar",
+                                                "psi",
+                                                "cmHg",
+                                                "mmHg",
+                                                "Pa",
+                                                "kgf",
+                                            ]:
+                                                if u in unit_row_str:
+                                                    press_unit = u
+                                                    break
+                                            if press_unit != "MPa":
+                                                break
+
+                                    for check_r in range(r_i + 1, min(r_i + 6, len(rows_res_p))):
+                                        if ws_res.row_dimensions[check_r + 1].hidden:
+                                            continue
+                                        v_check = (
+                                            rows_res_p[check_r][std_col]
+                                            if len(rows_res_p[check_r]) > std_col
+                                            else None
+                                        )
+                                        try:
+                                            if v_check is not None:
+                                                float(str(v_check).replace(",", ""))
+                                                data_start_r = check_r
+                                                break
+                                        except ValueError:
+                                            pass
+                                    break
+
+                            if data_start_r != -1:
+                                for r_i in range(data_start_r, min(data_start_r + 25, len(rows_res_p))):
+                                    if ws_res.row_dimensions[r_i + 1].hidden:
+                                        continue
+
+                                    crow = rows_res_p[r_i]
+                                    crow_str = " ".join([str(v or "") for v in crow])
+                                    if any(k in crow_str for k in ["*", "※", "끝."]):
+                                        break
+
+                                    std_cell = ws_res.cell(row=r_i + 1, column=std_col + 1)
+                                    ind_cell = ws_res.cell(row=r_i + 1, column=ind_col + 1)
+
+                                    if std_cell.value is not None:
+                                        try:
+                                            f_std = float(str(std_cell.value).replace(",", ""))
+                                            if abs(f_std) < 1e-7 and len(pts) == 0:
+                                                continue
+
+                                            std_s = format_meaningful_decimals(std_cell.value)
+                                            if std_s != "-":
+                                                std_s = f"{std_s} {press_unit}".strip()
+
+                                            ind_s = get_formatted_value(ind_cell)
+                                            if ind_s is not None:
+                                                ind_s = f"{ind_s} {press_unit}".strip()
+                                            else:
+                                                ind_s = "-"
+
+                                            pts.append({"nom": std_s, "ind": ind_s, "sub": "-"})
+                                            if len(pts) >= 10:
+                                                break
+                                        except Exception:
+                                            pass
+
+                        file_instruments.append(
+                            {
+                                "type_kind": "압력계",
+                                "cert_no": cert_no,
+                                "device_name": p_dev_name.replace("게이지압용 ", "게이지압용\n"),
+                                "maker": p_maker,
+                                "model": "",
+                                "serial": p_serial,
+                                "max_str": p_capacity,
+                                "div_str": p_div_str,
+                                "res_dec": 0,
+                                "gubun": "",
+                                "pts": pts,
+                            }
+                        )
+
+                    # ========================================================
+                    # [기기 판별 E] 전기식 지시 저울 (기록지 탭 -> 2.2 직선성 시험 기준)
+                    # ========================================================
+                    else:
+                        if "교정결과" in wb_src.sheetnames:
+                            ws_res = wb_src["교정결과"]
+                            rows_res = list(ws_res.iter_rows(values_only=True))
+                            for r in range(0, min(20, len(rows_res))):
+                                c4 = str(rows_res[r][3] if len(rows_res[r]) > 3 else "").replace(" ", "")
+                                c10 = clean_text(rows_res[r][9] if len(rows_res[r]) > 9 else "")
+                                if "제작회사" in c4 and not maker_name:
+                                    maker_name = clean_text(c10.split("/")[0])
+                                if "기기번호" in c4 and not serial_no:
+                                    serial_no = c10
+                                if "최대용량" in c4 and not capacity_raw:
+                                    capacity_raw = c10
+                                if "분해능" in c4 and not scale_raw:
+                                    scale_raw = c10
+
+                        gubun_val = "크레인" if "크레인" in raw_device_name else ""
+                        max_str, div_str, _ = format_capacity_and_resolution_robust(
+                            capacity_raw, scale_raw
+                        )
+
+                        pts = []
+
+                        if "기록지" in wb_src.sheetnames:
+                            ws_rec = wb_src["기록지"]
+                            nom_col = 2
+                            avg_col = 7
+                            data_start_row = None
+
+                            for r in range(1, ws_rec.max_row + 1):
+                                row_vals = [ws_rec.cell(r, c).value for c in range(1, 15)]
+                                row_str = " ".join([str(v) for v in row_vals if v is not None])
+                                if "직선성" in row_str:
+                                    for hr in range(r + 1, min(r + 6, ws_rec.max_row + 1)):
+                                        for hc in range(1, 15):
+                                            hv = str(ws_rec.cell(hr, hc).value or "").strip()
+                                            if "명목값" in hv:
+                                                nom_col = hc
+                                            elif "평균값" in hv or hv == "평균":
+                                                avg_col = hc
+                                                data_start_row = hr + 1
+                                    if data_start_row is None:
+                                        data_start_row = r + 3
+                                    break
+
+                            if data_start_row is not None:
+                                first_valid_row_checked = False
+                                for r in range(data_start_row, ws_rec.max_row + 1):
+                                    if ws_rec.row_dimensions[r].hidden:
+                                        continue
+
+                                    row_vals = [ws_rec.cell(r, c).value for c in range(1, 12)]
+                                    row_str = " ".join([str(v) for v in row_vals if v is not None])
+                                    if any(
+                                        k in row_str
+                                        for k in ["3.불확도", "3. 불확도", "불확도 계산", "*UA", "끝."]
+                                    ):
+                                        break
+
+                                    nom_cell = ws_rec.cell(r, nom_col)
+                                    avg_cell = ws_rec.cell(r, avg_col)
+
+                                    if nom_cell.value is None or str(nom_cell.value).strip() == "":
+                                        continue
+
+                                    try:
+                                        f_nom = float(str(nom_cell.value).replace(",", "").strip())
+                                    except ValueError:
+                                        continue
+
+                                    if not first_valid_row_checked:
+                                        first_valid_row_checked = True
+                                        if abs(f_nom) < 1e-9:
+                                            continue
+
+                                    nom_str = get_formatted_value(nom_cell)
+                                    avg_str = get_formatted_value(avg_cell)
+
+                                    pts.append(
+                                        {
+                                            "nom": nom_str if nom_str is not None else "-",
+                                            "ind": avg_str if avg_str is not None else "-",
+                                            "sub": "-",
+                                        }
+                                    )
+                                    if len(pts) >= 10:
+                                        break
+
+                        if not pts and "교정결과" in wb_src.sheetnames:
+                            ws_res = wb_src["교정결과"]
+                            start_r = 0
+                            for r in range(1, min(26, ws_res.max_row + 1)):
+                                if "저울지시값" in str(ws_res.cell(r, 3).value or ""):
+                                    start_r = r + 1
+                                    break
+
+                            if start_r > 0:
+                                first_checked = False
+                                for r in range(start_r, min(start_r + 20, ws_res.max_row + 1)):
+                                    ind_cell = ws_res.cell(r, 3)
+                                    std_cell = ws_res.cell(r, 9)
+                                    val_str = str(ind_cell.value or "")
+                                    if "※" in val_str or "끝" in val_str:
+                                        break
+                                    if ind_cell.value is None and std_cell.value is None:
+                                        continue
+                                    try:
+                                        f_ind = float(str(ind_cell.value).replace(",", "").strip())
+                                    except ValueError:
+                                        continue
+                                    if not first_checked:
+                                        first_checked = True
+                                        if abs(f_ind) < 1e-9:
+                                            continue
+                                    pts.append(
+                                        {
+                                            "nom": format_meaningful_decimals(std_cell.value)
+                                            if std_cell.value is not None
+                                            else format_meaningful_decimals(ind_cell.value),
+                                            "ind": get_formatted_value(ind_cell) or "-",
+                                            "sub": "-",
+                                        }
+                                    )
+                                    if len(pts) >= 10:
+                                        break
+
+                        dev_disp = (
+                            "전기식 지시 저울\n(크레인)"
+                            if "크레인" in raw_device_name
+                            else raw_device_name.replace("전기식지시저울", "전기식 지시 저울")
+                        )
+                        if not dev_disp:
+                            dev_disp = "전기식 지시 저울"
+
+                        file_instruments.append(
+                            {
+                                "type_kind": "전기식 저울",
+                                "cert_no": cert_no,
+                                "device_name": dev_disp,
+                                "maker": maker_name,
+                                "model": "",
+                                "serial": serial_no,
+                                "max_str": max_str,
+                                "div_str": div_str,
+                                "res_dec": 0,
+                                "gubun": gubun_val,
+                                "pts": pts,
+                            }
+                        )
+
+                    for sub_i, inst in enumerate(file_instruments):
+                        inst["cert_file_no"] = file_idx if sub_i == 0 else ""
+                        all_instruments.append(inst)
+
+                except Exception as file_err:
+                    error_files.append(f"{file.name} ({type(file_err).__name__}: {file_err})")
+                finally:
+                    if wb_src is not None:
+                        try:
+                            wb_src.close()
+                        except Exception:
+                            pass
+
+            if error_files:
+                st.warning(
+                    "⚠️ 일부 파일을 처리하는 중 오류가 발생했습니다:\n- " + "\n- ".join(error_files)
+                )
+
+            if all_instruments:
+                placements = []
+                curr_slot = 0
+                total_slots_used = 0
+
+                for inst in all_instruments:
+                    slots_for_inst = 2 if len(inst["pts"]) > 5 else 1
+                    total_slots_used += slots_for_inst
+
+                    if (curr_slot % MAX_SLOTS_PER_PAGE) + slots_for_inst > MAX_SLOTS_PER_PAGE:
+                        curr_slot = ((curr_slot // MAX_SLOTS_PER_PAGE) + 1) * MAX_SLOTS_PER_PAGE
+
+                    page_idx = curr_slot // MAX_SLOTS_PER_PAGE
+                    slot_in_page = curr_slot % MAX_SLOTS_PER_PAGE
+                    placements.append((inst, page_idx, slot_in_page))
+                    curr_slot += slots_for_inst
+
+                total_pages_needed = max(1, (curr_slot + MAX_SLOTS_PER_PAGE - 1) // MAX_SLOTS_PER_PAGE)
+                max_row_limit = 3 + MAX_SLOTS_PER_PAGE * 6
+
+                wb_out = openpyxl.load_workbook(TEMPLATE_FILE)
+                ws_template = wb_out["교정점검표"]
+
+                sheet_list = [ws_template]
+                for p in range(2, total_pages_needed + 1):
+                    ws_new = wb_out.copy_worksheet(ws_template)
+                    ws_new.title = f"교정점검표 ({p})"
+                    sheet_list.append(ws_new)
+
+                for ws_target in sheet_list:
+                    if global_client_name:
+                        ws_target["C1"] = str(global_client_name)
+                        ws_target["C1"].alignment = Alignment(horizontal="left", vertical="center")
+
+                    ws_target["H1"] = "-"
+                    ws_target["H1"].alignment = Alignment(horizontal="center", vertical="center")
+                    ws_target["H2"] = "-"
+                    ws_target["H2"].alignment = Alignment(horizontal="center", vertical="center")
+                    ws_target["I2"] = "   月    日"
+                    ws_target["I2"].alignment = Alignment(horizontal="center", vertical="center")
+
+                    for slot_i in range(MAX_SLOTS_PER_PAGE):
+                        ws_target.cell(row=4 + slot_i * 6, column=1, value="")
+
+                preview_rows = []
+
+                for inst, page_idx, slot_in_page in placements:
+                    pts = inst["pts"]
+                    res_dec = inst["res_dec"]
+                    ws_curr = sheet_list[page_idx]
+
+                    start_row = 4 + slot_in_page * 6
+
+                    if not del_number and inst["cert_file_no"]:
+                        ws_curr.cell(row=start_row, column=1, value=inst["cert_file_no"])
+
+                    dev_name_to_write = "" if inst.get("is_sub_channel") else str(inst["device_name"])
+                    cell_dev = ws_curr.cell(row=start_row, column=2, value=dev_name_to_write)
+                    cell_dev.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+                    # [수정] 서브채널(2번째 채널)부터 제조사와 기기번호를 공란 처리
+                    if inst.get("is_sub_channel"):
+                        maker_to_write = ""
+                        model_to_write = ""
+                        serial_to_write = ""
+                    else:
+                        maker_to_write = str(inst["maker"])
+                        model_to_write = "" if inst["type_kind"] in ["압력계", "힘 시험기"] else str(inst["model"])
+                        serial_to_write = str(inst["serial"])
+
+                    ws_curr.cell(row=start_row, column=3, value=maker_to_write)
+                    ws_curr.cell(row=start_row + 3, column=3, value=model_to_write)
+                    ws_curr.cell(row=start_row, column=4, value=serial_to_write)
+                    
+                    ws_curr.cell(row=start_row, column=5, value=str(inst["max_str"]))
+                    ws_curr.cell(row=start_row + 3, column=5, value=str(inst["div_str"]))
+                    ws_curr.cell(row=start_row, column=6, value=str(inst["gubun"]))
+
+                    nom_preview_list = []
+                    ind_preview_list = []
+
+                    for p_idx, pt in enumerate(pts[:10]):
+                        target_r = start_row + PT_ROW_OFFSETS[p_idx]
+                        if target_r > max_row_limit:
+                            break
+
+                        if isinstance(pt["nom"], str):
+                            nom_val_str = pt["nom"]
+                        else:
+                            nom_val_str = format_number(pt["nom"], res_dec)
+
+                        if isinstance(pt["ind"], str):
+                            ind_val_str = pt["ind"]
+                        else:
+                            ind_base = format_number(pt["ind"], res_dec)
+                            sub_val = pt.get("sub", "-")
+                            if sub_val != "-" and sub_val != 0 and sub_val != "0":
+                                ind_val_str = f"{ind_base} (가:{format_sub_weight(sub_val)})"
+                            else:
+                                ind_val_str = ind_base
+
+                        nom_preview_list.append(nom_val_str)
+                        ind_preview_list.append(ind_val_str)
+
+                        if not del_nominal:
+                            ws_curr.cell(row=target_r, column=7, value=nom_val_str)
+                        if not del_data:
+                            ws_curr.cell(row=target_r, column=8, value=ind_val_str)
+
+                    ws_curr.cell(row=start_row, column=9, value="")
+
+                    preview_rows.append(
+                        {
+                            "No": inst["cert_file_no"] if inst["cert_file_no"] else "-",
+                            "분류": inst["type_kind"],
+                            "기기명": dev_name_to_write.replace("\n", " ") if dev_name_to_write else "(상동/서브채널)",
+                            "제조사": maker_to_write if maker_to_write else "(상동)",
+                            "기기번호": serial_to_write if serial_to_write else "(상동)",
+                            "MAX / DIV": f"{inst['max_str']} / {inst['div_str']}".strip(" /"),
+                            "※(구분)": inst["gubun"] if inst["gubun"] else "-",
+                            "범위 (명목값)": " , ".join(nom_preview_list),
+                            "측정결과 (지시/평균값)": " , ".join(ind_preview_list),
+                        }
+                    )
+
+                output_buffer = io.BytesIO()
+                wb_out.save(output_buffer)
+                output_buffer.seek(0)
+                wb_out.close()
+
+                safe_client = re.sub(r'[\/:*?"<>|() ]', "", str(global_client_name)) or "미상업체"
+                out_name = f"기록지({MAX_SLOTS_PER_PAGE}칸)_{safe_client}_총{len(uploaded_files)}건_({total_pages_needed}P).xlsx"
+                
+                with download_placeholder:
+                    st.markdown("<div style='margin-top: 0.85rem;'></div>", unsafe_allow_html=True)
+                    st.download_button(
+                        label=f"📥 [딸깍] {out_name} 다운로드",
+                        data=output_buffer,
+                        file_name=out_name,
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        type="primary",
+                        use_container_width=True,
+                    )
+
+                with bottom_result_container:
+                    st.markdown("<div style='margin-top: 1.5rem;'></div>", unsafe_allow_html=True)
+                    with st.container(border=True):
+                        st.markdown(
+                            f"""
+                            <div class="section-header">
+                                <div class="section-title">✅ {MAX_SLOTS_PER_PAGE}칸 기록지 변환 완료</div>
+                            </div>
+                            """,
+                            unsafe_allow_html=True,
+                        )
+
+                        m_c1, m_c2, m_c3, m_c4 = st.columns(4, gap="small")
+                        m_c1.metric("🏢 의뢰 업체명", str(global_client_name) if global_client_name else "미확인")
+                        m_c2.metric("📑 처리된 성적서", f"{len(uploaded_files)} 건")
+                        m_c3.metric("🎯 사용 슬롯", f"{total_slots_used} 칸 ({MAX_SLOTS_PER_PAGE}칸 양식)")
+                        m_c4.metric("📄 생성 페이지", f"{total_pages_needed} 페이지")
+
+                        st.markdown("<div style='margin-top: 1rem;'></div>", unsafe_allow_html=True)
+                        
+                        with st.expander("🔍 추출 데이터 실시간 미리보기 (클릭하여 검수)", expanded=True):
+                            df_preview = pd.DataFrame(preview_rows)
+                            st.dataframe(
+                                df_preview,
+                                use_container_width=True,
+                                hide_index=True,
+                            )
+
+        except Exception as e:
+            st.error(f"❌ 분석 중 예기치 않은 오류가 발생했습니다: {e}")
+
+st.markdown("<div style='margin-top: 3rem;'></div>", unsafe_allow_html=True)
+st.caption("⚡ **KCS 딸깍 기록지** | Crafted by **D** | Automated Calibration Record Generator")
