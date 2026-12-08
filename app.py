@@ -3,13 +3,16 @@
 프로젝트명: 딸깍 기록지
 제작자: D
 슬로건: 당신의 손목은 소중하니깐..
-버전: v6.4.0 (상단 업체명/참고 성적서번호 배치, M성적서 소수점 공백 수정, T성적서 1CH/다채널 표기 개선, 호퍼저울 기기번호 전체 출력, 파서 모듈화 및 성능 최적화)
+버전: v6.5.0 (온도 지시 조절계 기준온도 1의 자리 고정, 최소눈금·지시온도·기록지 측정값 3중 교차검증 및 Decimal 정밀 반올림 적용)
 """
 
+import datetime
+from collections import Counter
+from copy import copy
+from decimal import Decimal, ROUND_HALF_UP
 import io
 import os
 import re
-from copy import copy
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Side
@@ -430,10 +433,11 @@ RE_INVISIBLE = re.compile(r"[\u3164\u200b\u200c\u200d\ufeff\xa0]")
 RE_SET_COUNT = re.compile(r"(\d+)\s*조")
 RE_CERT_NO = re.compile(r"([A-Za-z]\d{2}-\d+-\d+)")
 RE_REF_CERT = re.compile(r"[A-Za-z](\d{2}-\d+)(?:-\d+)?")
-RE_SORT_KEY = re.compile(r"-(\d{5})-(\d{3})")
+RE_SORT_KEY = re.compile(r"-(\d+)-(\d+)")
 RE_SHEET_IDX = re.compile(r"\((\d+)\)")
 RE_CH_LABEL = re.compile(r"[\(（](.*?CH\s*\d+.*?)[\)）]", re.IGNORECASE)
 RE_TEMP_TYPE = re.compile(r"온도\s*교정\s*[\(（](.*)")
+RE_SENSOR_TYPE_WORD = re.compile(r"[\s\-]*type\b", re.IGNORECASE)
 RE_INDIV_SERIAL = re.compile(r"기기번호\s*:\s*([^|\(,\n]+)")
 RE_UNIT_PAREN = re.compile(r"\(([A-Za-z]+)\)")
 RE_FORCE_RES = re.compile(r"분해능\s*:\s*([\d\.]+\s*[A-Za-z]*)")
@@ -443,10 +447,15 @@ RE_THOUSAND_SPACE = re.compile(r"(\d+)\s+(\d{3})(?!\d)")
 RE_THOUSAND_COMMA = re.compile(r"(\d+),(\d{3})(?!\d)")
 RE_NUM_TOKEN = re.compile(r"([\d\.]+)")
 RE_MASS_UNIT = re.compile(r"(kg|g|mg|t)")
+RE_FMT_QUOTED = re.compile(r'"[^"]*"')
+RE_FMT_ESCAPED = re.compile(r"\\.")
+RE_FMT_PAD = re.compile(r"[_*].")
+RE_FMT_BRACKET = re.compile(r"\[[^\]]*\]")
 RE_XML_CLIENT = re.compile(r'<ClientInfo Name=[\'"]([^\'"]+)')
 RE_XML_DESC = re.compile(r'<InstrumentInfo[^>]*Description=[\'"]([^\'"]+)')
 RE_XML_MAKER = re.compile(r'<InstrumentInfo[^>]*Maker=[\'"]([^\'"]+)')
-RE_XML_MODEL = re.compile(r'ManufacturerModel=[\'"]([^\'"]+)')
+RE_XML_MODEL_ATTR = re.compile(r'<InstrumentInfo[^>]*\bModel=[\'"]([^\'"]*)')
+RE_XML_MFR_MODEL = re.compile(r'ManufacturerModel=[\'"]([^\'"]+)')
 RE_XML_SERIAL = re.compile(r'SerialNumber=[\'"]([^\'"]+)')
 RE_XML_CAP = re.compile(r'Capacity=[\'"]([^\'"]+)')
 RE_XML_SCALE = re.compile(r'Scale=[\'"]([^\'"]+)')
@@ -495,20 +504,58 @@ def get_decimal_places(val):
                 if "." in s:
                     return len(s.split(".")[1].rstrip("0"))
                 return 0
-            return len(dec)
+            return len(dec.rstrip("0")) if float(s).is_integer() else len(dec)
     except Exception:
         pass
     return 0
 
 
+def get_scale_decimals(scale_val):
+    """최소눈금 수치(1, 0.1, 0.01, 0.5 등)에서 소수점 자리수 추출."""
+    if scale_val is None:
+        return None
+    try:
+        f = float(str(scale_val).replace(",", "").strip())
+        if f <= 0:
+            return None
+        if f >= 1 and f.is_integer():
+            return 0
+        s = f"{f:.10f}".rstrip("0").rstrip(".")
+        return len(s.split(".")[1]) if "." in s else 0
+    except Exception:
+        return None
+
+
+def get_format_decimals(number_format):
+    """Excel 셀 서식 문자열('0', '0.0', '0.0_ ', '\\ 0.0\\ "℃"' 등)에서 표시 소수점 자리수 추출."""
+    if not number_format:
+        return None
+    section = str(number_format).split(";")[0]
+    section = RE_FMT_QUOTED.sub("", section)
+    section = RE_FMT_ESCAPED.sub("", section)
+    section = RE_FMT_PAD.sub("", section)
+    section = RE_FMT_BRACKET.sub("", section).strip()
+    if section in ("General", "@", ""):
+        return None
+    if "." in section:
+        dec_part = section.split(".", 1)[1]
+        return sum(1 for ch in dec_part if ch in "0#?")
+    if any(ch in section for ch in "0#?"):
+        return 0
+    return None
+
+
 def format_number(val, decimals):
+    """Excel과 동일한 사사오입(ROUND_HALF_UP) 적용 및 -0 / -0.0 출력 방지."""
     if val is None or val == "" or val == "-":
         return "-"
     try:
-        f = float(val)
-        if decimals == 0:
-            return f"{int(round(f))}"
-        return f"{f:.{decimals}f}"
+        d = Decimal(str(float(str(val).replace(",", "").strip())))
+        quant = Decimal("1") if decimals <= 0 else Decimal(f"1e-{decimals}")
+        rounded = d.quantize(quant, rounding=ROUND_HALF_UP)
+        if rounded == 0:
+            rounded = Decimal("0").quantize(quant)
+        return f"{rounded:.{max(0, decimals)}f}"
     except Exception:
         return str(val).replace(",", "").strip()
 
@@ -530,13 +577,9 @@ def get_formatted_value(cell):
         return None
     val = cell.value
     if isinstance(val, (int, float)):
-        fmt = str(cell.number_format or "General")
-        if "." in fmt:
-            dec_part = fmt.split(".")[1].split(";")[0]
-            decimals = sum(1 for ch in dec_part if ch in "0#?")
-            return f"{val:.{decimals}f}"
-        if fmt != "General" and float(val).is_integer():
-            return f"{int(val)}"
+        fmt_dec = get_format_decimals(cell.number_format)
+        if fmt_dec is not None:
+            return format_number(val, fmt_dec)
         return format_meaningful_decimals(val)
     return clean_text(val)
 
@@ -545,7 +588,7 @@ def format_sub_weight(val):
     if val is None or val == "" or val == "-":
         return "-"
     try:
-        return f"{int(round(float(val)))}"
+        return format_number(val, 0)
     except Exception:
         return str(val).split(".")[0].replace(",", "").strip()
 
@@ -575,7 +618,7 @@ def clean_sensor_type(val):
     val = val.replace("None", "").strip()
     while val.count(")") > val.count("("):
         val = val.rsplit(")", 1)[0].strip()
-    val = re.sub(r"\s+[tT]ype", "", val).strip()
+    val = RE_SENSOR_TYPE_WORD.sub("", val).strip()
     val = re.sub(r"\(\s+", "(", val)
     val = re.sub(r"\s+\)", ")", val)
     return val
@@ -690,9 +733,14 @@ def parse_basic_info(wb_src):
                     m_m = RE_XML_MAKER.search(cell_v)
                     if m_m:
                         info["maker_name"] = clean_text(m_m.group(1))
-                    m_mod = RE_XML_MODEL.search(cell_v)
-                    if m_mod and "/" in m_mod.group(1):
-                        info["model_name"] = clean_text(m_mod.group(1).split("/")[1])
+                    # XML의 Model 속성을 우선 사용하고, 비어 있으면 ManufacturerModel에서 '/' 뒤 전체 추출
+                    m_mod_direct = RE_XML_MODEL_ATTR.search(cell_v)
+                    if m_mod_direct and clean_text(m_mod_direct.group(1)):
+                        info["model_name"] = clean_text(m_mod_direct.group(1))
+                    else:
+                        m_mod = RE_XML_MFR_MODEL.search(cell_v)
+                        if m_mod and "/" in m_mod.group(1):
+                            info["model_name"] = clean_text(m_mod.group(1).split("/", 1)[1])
                     m_s = RE_XML_SERIAL.search(cell_v)
                     if m_s:
                         info["serial_no"] = clean_text(m_s.group(1))
@@ -704,9 +752,11 @@ def parse_basic_info(wb_src):
                     if m_scale:
                         info["scale_raw"] = clean_text(m_scale.group(1))
 
+        mfr_model_fallback = ""
         for row in info_rows:
             row_str = " ".join(str(c or "") for c in row[:35])
             col6 = row[6] if len(row) > 6 else ""
+            col26 = row[26] if len(row) > 26 else None
             if not info["client_name"] and "기 관 명" in row_str:
                 info["client_name"] = clean_text(col6)
             if not info["cert_no"] and "성적서번호" in row_str:
@@ -715,14 +765,22 @@ def parse_basic_info(wb_src):
                 info["maker_name"] = clean_text(col6)
             if not info["raw_device_name"] and "기 기 명" in row_str:
                 info["raw_device_name"] = clean_text(col6)
+            if "제작회사 및 형식" in row_str and col26 and not isinstance(col26, (datetime.datetime, datetime.date)):
+                mfr_model_fallback = clean_text(col26)
             if not info["model_name"] and "형식·모델" in row_str:
-                val_m = clean_text(row[26] if len(row) > 26 and row[26] else col6)
-                if val_m and val_m != "#VALUE!":
-                    info["model_name"] = val_m
+                # 숫자 모델명이 Excel 날짜 시리얼로 변질된 경우(datetime) 무시
+                raw_m = col26 if (col26 is not None and not isinstance(col26, (datetime.datetime, datetime.date))) else col6
+                if not isinstance(raw_m, (datetime.datetime, datetime.date)):
+                    val_m = clean_text(raw_m)
+                    if val_m and val_m != "#VALUE!":
+                        info["model_name"] = val_m
             if not info["capacity_raw"] and "측정범위" in row_str:
                 info["capacity_raw"] = clean_text(col6)
             if info["total_sets"] is None and ("측정범위" in row_str or "형식·모델" in row_str):
                 info["total_sets"] = extract_set_count(col6)
+
+        if not info["model_name"] and "/" in mfr_model_fallback:
+            info["model_name"] = clean_text(mfr_model_fallback.split("/", 1)[1])
 
     if not info["cert_no"]:
         for sname in wb_src.sheetnames:
@@ -860,7 +918,7 @@ def parse_force(wb_src, info):
             if "제작회사 및 형식" in row_str or "제작회사" in row_str:
                 for c in row:
                     if c and "/" in str(c):
-                        maker_name = clean_text(str(c).split("/")[0])
+                        maker_name = clean_text(str(c).split("/", 1)[0])
             if ("기기번호" in row_str or "기   기   번" in row_str) and not serial_no:
                 for c in row:
                     if (
@@ -1092,7 +1150,169 @@ def parse_force(wb_src, info):
     return instruments
 
 
-def parse_temperature(wb_src, info):
+def _extract_temp_record_sheet_data(wb_src):
+    """
+    온도 성적서 '기록지' 시트에서:
+      1) 최소눈금(값 및 소수점 자리수)
+      2) 채널별 교정대상기기의 측정값(설정온도, 측정값 평균, 셀서식 자리수, 실제 소수점 자리수)
+    을 추출하여 교정결과 시트와 교차검증에 활용한다.
+    """
+    result = {
+        "min_scale_val": None,
+        "min_scale_dec": None,
+        "blocks": [],
+    }
+    if "기록지" not in wb_src.sheetnames:
+        return result
+
+    ws_rec = wb_src["기록지"]
+    rec_rows = list(ws_rec.iter_rows(max_col=32, values_only=True))
+
+    # 1) 최소눈금 탐색 (상단 1~25행)
+    for r_idx, r_vals in enumerate(rec_rows[:25]):
+        for c_idx, v in enumerate(r_vals):
+            if v is not None and "최소눈금" in str(v).replace(" ", ""):
+                for cc in range(c_idx + 1, min(c_idx + 15, len(r_vals))):
+                    cv = r_vals[cc]
+                    if isinstance(cv, (int, float)) and cv > 0:
+                        result["min_scale_val"] = float(cv)
+                        scale_dec = get_scale_decimals(cv)
+                        fmt_dec = get_format_decimals(ws_rec.cell(r_idx + 1, cc + 1).number_format)
+                        result["min_scale_dec"] = scale_dec if scale_dec is not None else fmt_dec
+                        break
+                if result["min_scale_val"] is not None:
+                    break
+        if result["min_scale_val"] is not None:
+            break
+
+    # 2) 교정대상기기의 측정값 블록 탐색
+    r_idx = 0
+    total_rows = len(rec_rows)
+    while r_idx < total_rows:
+        r_vals = rec_rows[r_idx]
+        row_str = " ".join(str(v) for v in r_vals if v is not None)
+        if "입력값" in row_str and "측정값" in row_str:
+            set_col = 1  # 0-based -> B열
+            meas_col = None
+            avg_col = None
+            for c_idx, v in enumerate(r_vals):
+                if v is None:
+                    continue
+                vs = str(v).replace(" ", "").replace("\n", "")
+                if "측정값" in vs and meas_col is None:
+                    meas_col = c_idx
+                elif meas_col is not None and "평균" in vs and avg_col is None:
+                    avg_col = c_idx
+
+            if meas_col is None:
+                r_idx += 1
+                continue
+
+            block_pts = []
+            block_fmt_decs = []
+            block_actual_decs = []
+
+            cr = r_idx + 1
+            empty_streak = 0
+            while cr < total_rows:
+                crow = rec_rows[cr]
+                b_val = crow[set_col] if len(crow) > set_col else None
+                m_val = crow[meas_col] if len(crow) > meas_col else None
+                a_val = crow[avg_col] if (avg_col is not None and len(crow) > avg_col) else None
+
+                if isinstance(b_val, str) and ("설정" in b_val or "교정" in b_val):
+                    break
+                if any(
+                    v is not None and ("입력값" in str(v) or "기준기의 입력값" in str(v))
+                    for v in crow[:10]
+                ):
+                    break
+
+                if isinstance(b_val, (int, float)):
+                    # 3회 측정 행(cr-1, cr, cr+1)의 개별 측정값 수집
+                    raw_readings = []
+                    for dr in (-1, 0, 1):
+                        rr = cr + dr
+                        if r_idx < rr < total_rows:
+                            rv = rec_rows[rr][meas_col] if len(rec_rows[rr]) > meas_col else None
+                            if isinstance(rv, (int, float)):
+                                raw_readings.append(float(rv))
+
+                    if isinstance(a_val, (int, float)):
+                        meas_val = float(a_val)
+                    elif raw_readings:
+                        meas_val = sum(raw_readings) / len(raw_readings)
+                    elif isinstance(m_val, (int, float)):
+                        meas_val = float(m_val)
+                    else:
+                        meas_val = None
+
+                    fmt_d = get_format_decimals(ws_rec.cell(cr + 1, meas_col + 1).number_format)
+                    if fmt_d is not None:
+                        block_fmt_decs.append(fmt_d)
+                    for rv in raw_readings:
+                        block_actual_decs.append(get_decimal_places(rv))
+
+                    block_pts.append({"nom": float(b_val), "meas": meas_val})
+                    empty_streak = 0
+                else:
+                    if m_val is None and a_val is None:
+                        empty_streak += 1
+                        if empty_streak >= 4:
+                            break
+                    else:
+                        empty_streak = 0
+                cr += 1
+
+            if block_pts:
+                result["blocks"].append(
+                    {
+                        "pts": block_pts,
+                        "fmt_dec": Counter(block_fmt_decs).most_common(1)[0][0] if block_fmt_decs else None,
+                        "actual_dec": max(block_actual_decs) if block_actual_decs else 0,
+                    }
+                )
+            r_idx = cr
+            continue
+        r_idx += 1
+
+    return result
+
+
+def _resolve_temp_decimals(rec_scale_dec, res_fmt_dec, rec_meas_fmt_dec, rec_actual_dec, fallback_raw_dec):
+    """
+    기록지 최소눈금(rec_scale_dec), 교정결과 지시온도 셀서식(res_fmt_dec),
+    기록지 측정값 셀서식(rec_meas_fmt_dec)을 3중 교차검증하여 최종 눈금 자리수 결정.
+    반환: (확정 res_dec, 경고 메시지 또는 None)
+    """
+    warning_msg = None
+
+    if rec_scale_dec is not None and res_fmt_dec is not None:
+        if rec_scale_dec == res_fmt_dec:
+            return rec_scale_dec, None
+        # 불일치 발생 -> 기록지 측정값 셀서식까지 포함한 3중 다수결 검증
+        votes = [d for d in (rec_scale_dec, res_fmt_dec, rec_meas_fmt_dec) if d is not None]
+        top_val, top_cnt = Counter(votes).most_common(1)[0]
+        if top_cnt >= 2:
+            chosen = top_val
+        elif rec_actual_dec is not None and rec_scale_dec >= rec_actual_dec:
+            chosen = rec_scale_dec
+        else:
+            chosen = res_fmt_dec
+        warning_msg = (
+            f"최소눈금 자리수 불일치 (기록지 최소눈금:{rec_scale_dec}자리 vs "
+            f"교정결과 지시온도 서식:{res_fmt_dec}자리) → {chosen}자리로 보정"
+        )
+        return chosen, warning_msg
+
+    for cand in (rec_scale_dec, res_fmt_dec, rec_meas_fmt_dec):
+        if cand is not None:
+            return cand, None
+
+    return max(0, fallback_raw_dec or 0), None
+
+
+def parse_temperature(wb_src, info, validation_warnings=None, fname_label=""):
     raw_device_name = info["raw_device_name"]
     maker_name = info["maker_name"]
     model_name = info["model_name"]
@@ -1101,30 +1321,42 @@ def parse_temperature(wb_src, info):
     res_sheets = [s for s in wb_src.sheetnames if s.startswith("교정결과") and "영문" not in s]
     res_sheets.sort(key=lambda s: int(m.group(1)) if (m := RE_SHEET_IDX.search(s)) else 1)
 
+    # 1) 교정결과 첫 시트 메타데이터 보완 (한글/영문 양식 모두 대응)
     if res_sheets:
         ws_r0 = wb_src[res_sheets[0]]
-        for r_idx, row in enumerate(ws_r0.iter_rows(values_only=True)):
+        for r_idx, row in enumerate(ws_r0.iter_rows(max_col=20, values_only=True)):
             if r_idx > 18:
                 break
             c3 = str(row[2] if len(row) > 2 else "").replace(" ", "")
-            c11 = clean_text(row[10] if len(row) > 10 else "")
-            if "기기명" in c3 and not raw_device_name:
-                raw_device_name = c11
-            if "제작회사" in c3 and not maker_name:
-                parts = c11.split("/")
-                maker_name = clean_text(parts[0])
+            # 한글 양식은 K열(idx 10), 영문 병기 양식은 P열(idx 15)에 값이 위치
+            val_cell = clean_text(row[10] if len(row) > 10 and row[10] is not None else "")
+            if not val_cell and len(row) > 15 and row[15] is not None:
+                val_cell = clean_text(row[15])
+            if not val_cell:
+                continue
+
+            if ("기기명" in c3 or c3.lower() == "object") and not raw_device_name:
+                raw_device_name = val_cell
+            if ("제작회사" in c3 or "manufacturer" in c3.lower()):
+                parts = val_cell.split("/", 1)
+                if not maker_name:
+                    maker_name = clean_text(parts[0])
                 if len(parts) > 1 and not model_name:
                     model_name = clean_text(parts[1])
-            if "기기번호" in c3 and not serial_no:
-                serial_no = c11
+            if ("기기번호" in c3 or "serialnumber" in c3.lower()) and not serial_no:
+                serial_no = val_cell
 
     if not raw_device_name:
         raw_device_name = "온도 기록계(센서제외)"
 
+    # 2) 기록지 시트에서 최소눈금 및 교정대상기기의 측정값 추출 (교차검증용)
+    rec_data = _extract_temp_record_sheet_data(wb_src)
+
+    # 3) 교정결과 시트들에서 채널별 기준온도/지시온도 및 셀서식 추출
     temp_channels = []
     for sname in res_sheets:
         ws_temp = wb_src[sname]
-        rows_temp = list(ws_temp.iter_rows(values_only=True))
+        rows_temp = list(ws_temp.iter_rows(max_col=26, values_only=True))
 
         sheet_sensor_type = "K"
         for r_idx in range(min(22, len(rows_temp))):
@@ -1173,6 +1405,7 @@ def parse_temperature(wb_src, info):
                         break
 
                 pts = []
+                ind_fmt_decs = []
                 if data_start and nom_col is not None and ind_col is not None:
                     curr = data_start
                     while curr < len(rows_temp):
@@ -1191,10 +1424,13 @@ def parse_temperature(wb_src, info):
                             try:
                                 f_nom = float(str(v_nom).replace(",", "").strip())
                                 f_ind = float(str(v_ind).replace(",", "").strip()) if v_ind is not None else None
+                                fmt_d = get_format_decimals(ws_temp.cell(curr + 1, ind_col + 1).number_format)
+                                if fmt_d is not None:
+                                    ind_fmt_decs.append(fmt_d)
                                 pts.append(
                                     {
                                         "nom": f_nom,
-                                        "ind": f_ind if f_ind is not None else "-",
+                                        "ind": f_ind,
                                         "ind_raw": v_ind,
                                         "sub": "-",
                                     }
@@ -1210,69 +1446,161 @@ def parse_temperature(wb_src, info):
                         "ch_label": ch_label,
                         "indiv_serial": indiv_serial,
                         "sensor_type": ch_type,
+                        "res_fmt_dec": Counter(ind_fmt_decs).most_common(1)[0][0] if ind_fmt_decs else None,
                         "pts": pts,
                     }
                 )
             r_i += 1
 
+    # 단일 채널 파싱 (동적 헤더 탐색 + 폴백)
     if not temp_channels and res_sheets:
         ws_res_single = wb_src[res_sheets[0]]
-        res_rows = list(ws_res_single.iter_rows(values_only=True))
+        res_rows = list(ws_res_single.iter_rows(max_col=26, values_only=True))
         fallback_type = "K"
-        for r in range(10, min(17, len(res_rows))):
-            val_t = (
-                str(res_rows[r][1] if len(res_rows[r]) > 1 else "")
-                + " "
-                + str(res_rows[r][2] if len(res_rows[r]) > 2 else "")
-            )
+        for r in range(10, min(19, len(res_rows))):
+            val_t = " ".join(str(v or "") for v in res_rows[r][:8])
             if "온도교정" in val_t or "온도 교정" in val_t:
                 m_s = RE_TEMP_TYPE.search(val_t)
                 if m_s:
                     fallback_type = clean_sensor_type(m_s.group(1))
                 break
 
+        nom_col = 2
+        ind_col = 10
+        data_start = 17
+        for hr in range(12, min(22, len(res_rows))):
+            h_str = " ".join(str(v or "") for v in res_rows[hr] if v is not None)
+            if "기준온도" in h_str and "지시온도" in h_str:
+                for c_idx, v in enumerate(res_rows[hr]):
+                    if v and "기준온도" in str(v):
+                        nom_col = c_idx
+                    if v and "지시온도" in str(v):
+                        ind_col = c_idx
+                data_start = hr + 1
+                if data_start < len(res_rows):
+                    sub_str = " ".join(str(v or "") for v in res_rows[data_start] if v is not None)
+                    if "기준온도-지시온도" in sub_str or "신뢰수준" in sub_str or "℃" in sub_str:
+                        data_start += 1
+                break
+
         pts = []
-        for r in range(17, min(35, len(res_rows))):
-            c3_v = res_rows[r][2] if len(res_rows[r]) > 2 else None
-            c11_v = res_rows[r][10] if len(res_rows[r]) > 10 else None
-            if c3_v is not None and isinstance(c3_v, (int, float)):
+        ind_fmt_decs = []
+        for r in range(data_start, min(data_start + 20, len(res_rows))):
+            crow = res_rows[r]
+            c_str = " ".join(str(v or "") for v in crow if v is not None)
+            if any(k in c_str for k in TEMP_STOP_KEYWORDS):
+                break
+            v_nom = crow[nom_col] if len(crow) > nom_col else None
+            v_ind = crow[ind_col] if len(crow) > ind_col else None
+            if v_nom is not None and isinstance(v_nom, (int, float)):
+                f_ind = float(v_ind) if isinstance(v_ind, (int, float)) else None
+                fmt_d = get_format_decimals(ws_res_single.cell(r + 1, ind_col + 1).number_format)
+                if fmt_d is not None:
+                    ind_fmt_decs.append(fmt_d)
                 pts.append(
                     {
-                        "nom": c3_v,
-                        "ind": c11_v if c11_v is not None else "-",
-                        "ind_raw": c11_v,
+                        "nom": float(v_nom),
+                        "ind": f_ind,
+                        "ind_raw": v_ind,
                         "sub": "-",
                     }
                 )
                 if len(pts) >= 10:
                     break
-            elif str(c3_v).strip() == "끝.":
-                break
 
         temp_channels.append(
             {
                 "ch_label": "",
                 "indiv_serial": "",
                 "sensor_type": fallback_type,
+                "res_fmt_dec": Counter(ind_fmt_decs).most_common(1)[0][0] if ind_fmt_decs else None,
                 "pts": pts,
             }
         )
 
     total_ch = len(temp_channels)
-    clean_base_dev = raw_device_name.replace("온도기록계", "온도 기록계").replace("온도지시계", "온도 지시계")
+    clean_base_dev = (
+        raw_device_name.replace("온도지시조절계", "온도 지시 조절계")
+        .replace("온도기록계", "온도 기록계")
+        .replace("온도지시계", "온도 지시계")
+    )
     # 2채널 이상일 경우 기기명 끝에 [chN] 표기, 1CH 단일 채널은 CH 미표기
     dev_name_disp = f"{clean_base_dev} [ch{total_ch}]" if total_ch >= 2 else clean_base_dev
+    # '온도 지시 조절계' 기준온도는 무조건 1의 자리(정수)로 표시
+    force_int_nom = "조절계" in clean_base_dev
 
     instruments = []
+    rec_blocks = rec_data["blocks"]
+    rec_scale_val = rec_data["min_scale_val"]
+    rec_scale_dec = rec_data["min_scale_dec"]
+    tag_prefix = f"[{fname_label or info['cert_no']}]"
+
     for ch_idx, ch in enumerate(temp_channels):
-        res_dec = 0
+        rec_block = rec_blocks[ch_idx] if ch_idx < len(rec_blocks) else None
+        rec_meas_fmt_dec = rec_block["fmt_dec"] if rec_block else None
+        rec_actual_dec = rec_block["actual_dec"] if rec_block else None
+
+        fallback_raw_dec = 0
         for p in ch["pts"]:
-            raw_ind = p.get("ind_raw", None)
-            if raw_ind is not None:
-                d = get_decimal_places(raw_ind)
-                if d > res_dec:
-                    res_dec = d
-        div_str = f"0.{'0' * (res_dec - 1)}1 ℃" if res_dec > 0 else "1 ℃"
+            if p.get("ind_raw") is not None:
+                fallback_raw_dec = max(fallback_raw_dec, get_decimal_places(p["ind_raw"]))
+
+        # 최소눈금 / 교정결과 지시온도 서식 / 기록지 측정값 서식 3중 교차검증
+        res_dec, dec_warn = _resolve_temp_decimals(
+            rec_scale_dec=rec_scale_dec,
+            res_fmt_dec=ch.get("res_fmt_dec"),
+            rec_meas_fmt_dec=rec_meas_fmt_dec,
+            rec_actual_dec=rec_actual_dec,
+            fallback_raw_dec=fallback_raw_dec,
+        )
+        if dec_warn and validation_warnings is not None:
+            ch_tag = f" ({ch['ch_label']})" if ch["ch_label"] else ""
+            validation_warnings.append(f"{tag_prefix}{ch_tag} {dec_warn}")
+
+        if rec_scale_val is not None and rec_scale_dec == res_dec:
+            div_str = f"{format_meaningful_decimals(rec_scale_val)} ℃"
+        else:
+            div_str = f"0.{'0' * (res_dec - 1)}1 ℃" if res_dec > 0 else "1 ℃"
+
+        # 기록지 시트 측정값과 교차검증하며 최종 측정점 리스트 생성
+        rec_pts = rec_block["pts"] if rec_block else []
+        step_tol = (10.0 ** (-res_dec)) + 1e-6
+
+        final_pts = []
+        for p_idx, p in enumerate(ch["pts"]):
+            nom_f = float(p["nom"])
+            res_ind = p["ind"]
+
+            # 기록지 시트에서 동일 기준온도 측정점 매칭
+            rec_meas = None
+            if p_idx < len(rec_pts) and abs(rec_pts[p_idx]["nom"] - nom_f) < 1e-6:
+                rec_meas = rec_pts[p_idx]["meas"]
+            else:
+                for rp in rec_pts:
+                    if abs(rp["nom"] - nom_f) < 1e-6:
+                        rec_meas = rp["meas"]
+                        break
+
+            # 교정결과 지시온도 우선 사용 (누락 시 기록지 측정값으로 폴백)
+            if res_ind is not None:
+                ind_str = format_number(res_ind, res_dec)
+                # 기록지 측정값과 교차검증 (1눈금 초과 불일치 시 경고)
+                if rec_meas is not None:
+                    rec_str = format_number(rec_meas, res_dec)
+                    if abs(float(ind_str) - float(rec_str)) > step_tol:
+                        if validation_warnings is not None:
+                            ch_tag = f" ({ch['ch_label']})" if ch["ch_label"] else ""
+                            validation_warnings.append(
+                                f"{tag_prefix}{ch_tag} 기준온도 {format_number(nom_f, 0)}℃ 측정값 불일치 "
+                                f"(교정결과:{ind_str} vs 기록지:{rec_str})"
+                            )
+            elif rec_meas is not None:
+                ind_str = format_number(rec_meas, res_dec)
+            else:
+                ind_str = "-"
+
+            nom_str = format_number(nom_f, 0) if force_int_nom else format_number(nom_f, res_dec)
+            final_pts.append({"nom": nom_str, "ind": ind_str, "sub": "-"})
 
         max_channel_str = f"({ch['ch_label']})" if (total_ch >= 2 and ch["ch_label"]) else ""
 
@@ -1292,7 +1620,7 @@ def parse_temperature(wb_src, info):
                 "div_str": div_str,
                 "res_dec": res_dec,
                 "gubun": ch["sensor_type"],
-                "pts": ch["pts"],
+                "pts": final_pts,
                 "is_sub_channel": ch_idx > 0,
             }
         )
@@ -1577,7 +1905,7 @@ def parse_balance(wb_src, info):
             c4 = str(row[3] if len(row) > 3 else "").replace(" ", "")
             c10 = clean_text(row[9] if len(row) > 9 else "")
             if "제작회사" in c4 and not maker_name:
-                maker_name = clean_text(c10.split("/")[0])
+                maker_name = clean_text(c10.split("/", 1)[0])
             if "기기번호" in c4 and not serial_no:
                 serial_no = c10
             if "최대용량" in c4 and not capacity_raw:
@@ -1779,6 +2107,7 @@ def process_uploaded_files(uploaded_files):
     ref_cert_tags = []
     ref_cert_seen = set()
     error_files = []
+    validation_warnings = []
 
     for file_idx, file in enumerate(uploaded_files, start=1):
         fname = os.path.basename(file.name).upper()
@@ -1796,7 +2125,12 @@ def process_uploaded_files(uploaded_files):
             elif fname.startswith("F") or any(k in raw_dev for k in ("시험기", "인장", "압축", "만능")):
                 file_instruments = parse_force(wb_src, info)
             elif fname.startswith("T") or any(k in raw_dev for k in ("온도", "기록계", "조절계")):
-                file_instruments = parse_temperature(wb_src, info)
+                file_instruments = parse_temperature(
+                    wb_src,
+                    info,
+                    validation_warnings=validation_warnings,
+                    fname_label=os.path.basename(file.name),
+                )
             elif (
                 fname.startswith("P")
                 or any(k in raw_dev for k in ("압력", "진공", "차압"))
@@ -1830,7 +2164,7 @@ def process_uploaded_files(uploaded_files):
                 except Exception:
                     pass
 
-    return all_instruments, global_client_name, ref_cert_tags, error_files
+    return all_instruments, global_client_name, ref_cert_tags, error_files, validation_warnings
 
 
 def build_output_workbook(
@@ -1956,6 +2290,7 @@ def build_output_workbook(
                 "분류": inst["type_kind"],
                 "기기명": dev_name_to_write.replace("\n", " ") if dev_name_to_write else "(상동/서브채널)",
                 "제조사": maker_to_write if maker_to_write else "(상동)",
+                "모델": model_to_write if model_to_write else "-",
                 "기기번호": serial_to_write if serial_to_write else "(상동)",
                 "MAX / DIV": f"{inst['max_str']} / {inst['div_str']}".strip(" /"),
                 "※(구분)": inst["gubun"] if inst["gubun"] else "-",
@@ -2147,7 +2482,7 @@ bottom_result_container = st.container()
 if uploaded_files and st.session_state.get("sort_enabled", False):
     def sort_key(file_obj):
         m = RE_SORT_KEY.search(file_obj.name)
-        return (m.group(1), int(m.group(2))) if m else (file_obj.name, 0)
+        return (int(m.group(1)), int(m.group(2)), file_obj.name) if m else (999999, 0, file_obj.name)
 
     uploaded_files = sorted(uploaded_files, key=sort_key)
 
@@ -2158,13 +2493,18 @@ if not os.path.exists(TEMPLATE_FILE):
 elif should_run:
     with st.spinner(f"⚡ 성적서 데이터를 정밀 분석하여 {MAX_SLOTS_PER_PAGE}칸 기록지를 생성하고 있습니다..."):
         try:
-            all_instruments, global_client_name, ref_cert_tags, error_files = process_uploaded_files(
-                uploaded_files
+            all_instruments, global_client_name, ref_cert_tags, error_files, validation_warnings = (
+                process_uploaded_files(uploaded_files)
             )
 
             if error_files:
                 st.warning(
                     "⚠️ 일부 파일을 처리하는 중 오류가 발생했습니다:\n- " + "\n- ".join(error_files)
+                )
+
+            if validation_warnings:
+                st.warning(
+                    "🔎 교차검증 확인 필요 항목이 발견되었습니다:\n- " + "\n- ".join(validation_warnings)
                 )
 
             if all_instruments:
